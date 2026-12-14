@@ -162,7 +162,7 @@ export interface OS {
   buildingId?: string;
   equipmentId?: string;
   description: string;
-  type: OSType;
+  type?: OSType;
   priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
   slaHours: number;
   openDate: string;
