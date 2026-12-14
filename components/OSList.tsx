@@ -116,6 +116,9 @@ const [activeSubTab, setActiveSubTab] = useState<'services' | 'materials'>('serv
   const [isEditingSLA, setIsEditingSLA] = useState(false);
   const [editingSLAValue, setEditingSLAValue] = useState<number>(24);
   const [equipmentCompanyFilter, setEquipmentCompanyFilter] = useState('');
+  const [equipmentSearch, setEquipmentSearch] = useState('');
+  const [equipmentFilter, setEquipmentFilter] = useState<string>('ALL');
+  const isAdmin = currentUser.role === 'ADMIN';
 
   const executors = useMemo(() => users.filter(u => u.role === 'EXECUTOR'), [users]);
 
@@ -185,6 +188,30 @@ const [activeSubTab, setActiveSubTab] = useState<'services' | 'materials'>('serv
       }
   };
 
+  const handleAdminFieldChange = async (changes: Partial<Pick<OS, 'costCenter' | 'type'>>, label: string) => {
+      if (!selectedOS) return;
+      if (!isAdmin) {
+          alert('Apenas administradores podem alterar este campo.');
+          return;
+      }
+      const updatedOS = { ...selectedOS, ...changes };
+      setOss(prev => prev.map(o => o.id === selectedOS.id ? updatedOS : o));
+      setSelectedOS(updatedOS);
+      try {
+          const { error } = await supabase.from('oss').upsert(mapToSupabase(updatedOS));
+          if (error) throw error;
+          lazyLoader.invalidateCache('oss');
+          const toast = document.createElement('div');
+          toast.className = "fixed bottom-4 right-4 bg-emerald-600 text-white px-4 py-2 rounded-lg shadow-lg z-[10000] font-bold animate-in slide-in-from-bottom-5";
+          toast.innerText = `${label} atualizado`;
+          document.body.appendChild(toast);
+          setTimeout(() => toast.remove(), 3000);
+      } catch (e) {
+          console.error(`Erro ao atualizar ${label}:`, e);
+          alert(`Erro ao atualizar ${label} no banco de dados.`);
+      }
+  };
+
   const handleSLAChange = async () => {
       if (!selectedOS) return;
       if (currentUser.role !== 'ADMIN') {
@@ -238,14 +265,18 @@ const [activeSubTab, setActiveSubTab] = useState<'services' | 'materials'>('serv
   const filteredOSs = useMemo(() => {
     const now = new Date();
     const filtered = oss.filter(os => {
-      const matchesSearch = os.number.toLowerCase().includes(searchTerm.toLowerCase()) || os.description.toLowerCase().includes(searchTerm.toLowerCase());
+      const term = searchTerm.toLowerCase();
+      const osEquipment = os.equipmentId ? equipments.find(eq => eq.id === os.equipmentId) : undefined;
+      const matchesSearch = os.number.toLowerCase().includes(term) || os.description.toLowerCase().includes(term)
+        || (!!osEquipment && ((osEquipment.name || '').toLowerCase().includes(term) || (osEquipment.code || '').toLowerCase().includes(term)));
+      const matchesEquipment = equipmentFilter === 'ALL' || os.equipmentId === equipmentFilter;
       const matchesStatus = statusFilter === 'ALL' || os.status === statusFilter;
       const matchesPriority = priorityFilter === 'ALL' || os.priority === priorityFilter;
 
       const isOverdue = os.status !== OSStatus.COMPLETED && os.status !== OSStatus.CANCELED && new Date(os.limitDate) < now;
       const matchesSLA = slaFilter === 'ALL' || (slaFilter === 'SLA_OVERDUE' && isOverdue);
 
-      return matchesSearch && matchesStatus && matchesPriority && matchesSLA;
+      return matchesSearch && matchesStatus && matchesPriority && matchesSLA && matchesEquipment;
     });
 
     if (openDateSort === 'OPEN_DATE_DESC') {
@@ -255,12 +286,22 @@ const [activeSubTab, setActiveSubTab] = useState<'services' | 'materials'>('serv
     }
 
     return filtered;
-  }, [oss, searchTerm, statusFilter, priorityFilter, slaFilter, openDateSort]);
+  }, [oss, equipments, searchTerm, statusFilter, priorityFilter, slaFilter, openDateSort, equipmentFilter]);
 
   const filteredEquipments = useMemo(() => {
-    if (!equipmentCompanyFilter) return equipments;
-    return equipments.filter(eq => eq.location === equipmentCompanyFilter);
-  }, [equipments, equipmentCompanyFilter]);
+    const term = equipmentSearch.trim().toLowerCase();
+    return equipments.filter(eq => {
+      if (equipmentCompanyFilter && eq.location !== equipmentCompanyFilter) return false;
+      if (!term) return true;
+      return (eq.name || '').toLowerCase().includes(term) || (eq.code || '').toLowerCase().includes(term);
+    });
+  }, [equipments, equipmentCompanyFilter, equipmentSearch]);
+
+  // Equipamentos que possuem OS (para o filtro da listagem)
+  const equipmentsWithOS = useMemo(() => {
+    const ids = new Set(oss.map(o => o.equipmentId).filter(Boolean));
+    return equipments.filter(eq => ids.has(eq.id)).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  }, [oss, equipments]);
 
   const uniqueEquipmentCompanies = useMemo(() => {
     return Array.from(new Set(equipments.map(eq => eq.location).filter(Boolean)));
@@ -271,7 +312,7 @@ const [activeSubTab, setActiveSubTab] = useState<'services' | 'materials'>('serv
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, statusFilter, priorityFilter, slaFilter, openDateSort]);
+  }, [searchTerm, statusFilter, priorityFilter, slaFilter, openDateSort, equipmentFilter]);
 
   useEffect(() => {
     if (currentPage > totalPages) {
@@ -521,12 +562,12 @@ const [activeSubTab, setActiveSubTab] = useState<'services' | 'materials'>('serv
           projectId: formOS.projectId,
           buildingId: formOS.buildingId,
           equipmentId: formOS.equipmentId,
-          costCenter: formOS.costCenter,
+          costCenter: isAdmin ? formOS.costCenter : undefined,
           executorIds: selectedExecutors.length > 0 ? selectedExecutors : undefined,
           requesterId: currentUser.id,
           requesterName: currentUser.name,
           description: formOS.description || '',
-          type: formOS.type || OSType.PREVENTIVE,
+          type: isAdmin ? (formOS.type || OSType.PREVENTIVE) : undefined,
           priority: formOS.priority as any,
           slaHours: Number(formOS.slaHours),
           openDate: new Date().toISOString(),
@@ -577,6 +618,7 @@ const [activeSubTab, setActiveSubTab] = useState<'services' | 'materials'>('serv
       setAllocSrvSearch(''); setAllocSrvId('');
       setCreationContext('PROJECT');
       setEquipmentCompanyFilter('');
+      setEquipmentSearch('');
       setShowModal(true);
   };
 
@@ -723,7 +765,7 @@ const [activeSubTab, setActiveSubTab] = useState<'services' | 'materials'>('serv
         ["Centro de Custo", costCenter],
         ["Status", os.status],
         ["Prioridade", translatePriority(os.priority)],
-        ["Tipo", os.type],
+        ["Tipo", os.type || "A definir"],
         ["Solicitante", getRequesterName(os)],
         ["Executor(es)", executorNames],
         ["Abertura", new Date(os.openDate).toLocaleString()],
@@ -897,7 +939,7 @@ const [activeSubTab, setActiveSubTab] = useState<'services' | 'materials'>('serv
       <header className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4 border-b border-slate-200 pb-6">
         <div><h2 className="text-3xl font-bold text-slate-900 tracking-tight">Ordens de Serviço</h2><p className="text-slate-600 text-lg mt-1 font-medium">Gestão Operacional e Apontamentos.</p></div>
         <div className="flex flex-col md:flex-row gap-3 w-full xl:w-auto items-center">
-            <div className="flex gap-2 w-full md:w-auto"><div className="relative group w-full md:w-56"><i className={`fas ${searchTerm !== searchInput ? 'fa-spinner fa-spin' : 'fa-search'} absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-lg transition-all`}></i><input type="text" placeholder="Buscar OS..." className="w-full h-12 pl-12 pr-4 bg-white border border-slate-300 rounded-xl text-base font-medium text-slate-700 shadow-sm focus:border-clean-primary focus:ring-2 focus:ring-clean-primary/20" value={searchInput} onChange={e => setSearchInput(e.target.value)} /></div><select className="h-12 px-4 bg-white border border-slate-300 rounded-xl text-base font-medium text-slate-700 shadow-sm focus:border-clean-primary" value={statusFilter} onChange={e => setStatusFilter(e.target.value as any)}><option value="ALL">Todos Status</option>{Object.values(OSStatus).map(s => <option key={s} value={s}>{s}</option>)}</select><select className="h-12 px-4 bg-white border border-slate-300 rounded-xl text-base font-medium text-slate-700 shadow-sm focus:border-clean-primary" value={priorityFilter} onChange={e => setPriorityFilter(e.target.value as any)}><option value="ALL">Todas Prioridades</option><option value="LOW">Baixa</option><option value="MEDIUM">Média</option><option value="HIGH">Alta</option><option value="CRITICAL">Crítica</option></select><select className="h-12 px-4 bg-white border border-slate-300 rounded-xl text-base font-medium text-slate-700 shadow-sm focus:border-clean-primary" value={slaFilter} onChange={e => setSlaFilter(e.target.value as any)}><option value="ALL">Todos SLA</option><option value="SLA_OVERDUE">SLA Atrasado</option></select><select className="h-12 px-4 bg-white border border-slate-300 rounded-xl text-base font-medium text-slate-700 shadow-sm focus:border-clean-primary" value={openDateSort} onChange={e => setOpenDateSort(e.target.value as any)}><option value="NONE">Sem ordenação</option><option value="OPEN_DATE_DESC">Mais recente aberta</option><option value="OPEN_DATE_ASC">Mais antiga aberta</option></select></div>
+            <div className="flex gap-2 w-full md:w-auto"><div className="relative group w-full md:w-56"><i className={`fas ${searchTerm !== searchInput ? 'fa-spinner fa-spin' : 'fa-search'} absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-lg transition-all`}></i><input type="text" placeholder="Buscar OS..." className="w-full h-12 pl-12 pr-4 bg-white border border-slate-300 rounded-xl text-base font-medium text-slate-700 shadow-sm focus:border-clean-primary focus:ring-2 focus:ring-clean-primary/20" value={searchInput} onChange={e => setSearchInput(e.target.value)} /></div><select className="h-12 px-4 bg-white border border-slate-300 rounded-xl text-base font-medium text-slate-700 shadow-sm focus:border-clean-primary" value={statusFilter} onChange={e => setStatusFilter(e.target.value as any)}><option value="ALL">Todos Status</option>{Object.values(OSStatus).map(s => <option key={s} value={s}>{s}</option>)}</select><select className="h-12 px-4 bg-white border border-slate-300 rounded-xl text-base font-medium text-slate-700 shadow-sm focus:border-clean-primary" value={priorityFilter} onChange={e => setPriorityFilter(e.target.value as any)}><option value="ALL">Todas Prioridades</option><option value="LOW">Baixa</option><option value="MEDIUM">Média</option><option value="HIGH">Alta</option><option value="CRITICAL">Crítica</option></select><select className="h-12 px-4 bg-white border border-slate-300 rounded-xl text-base font-medium text-slate-700 shadow-sm focus:border-clean-primary" value={slaFilter} onChange={e => setSlaFilter(e.target.value as any)}><option value="ALL">Todos SLA</option><option value="SLA_OVERDUE">SLA Atrasado</option></select><select className="h-12 px-4 max-w-[220px] bg-white border border-slate-300 rounded-xl text-base font-medium text-slate-700 shadow-sm focus:border-clean-primary" value={equipmentFilter} onChange={e => setEquipmentFilter(e.target.value)} title="Filtrar por equipamento"><option value="ALL">Todos Equipamentos</option>{equipmentsWithOS.map(eq => <option key={eq.id} value={eq.id}>{eq.name}{eq.code ? ` - ${eq.code}` : ''}</option>)}</select><select className="h-12 px-4 bg-white border border-slate-300 rounded-xl text-base font-medium text-slate-700 shadow-sm focus:border-clean-primary" value={openDateSort} onChange={e => setOpenDateSort(e.target.value as any)}><option value="NONE">Sem ordenação</option><option value="OPEN_DATE_DESC">Mais recente aberta</option><option value="OPEN_DATE_ASC">Mais antiga aberta</option></select></div>
             <div className="flex gap-2 w-full md:w-auto"><button onClick={openNewOS} className="flex-1 md:flex-none bg-clean-primary text-white px-6 rounded-xl font-bold text-base uppercase tracking-wide hover:bg-clean-primary/90 transition-all shadow-lg shadow-clean-primary/20 h-12 whitespace-nowrap"><i className="fas fa-plus mr-2"></i> Abrir OS</button></div>
         </div>
       </header>
@@ -1078,6 +1120,16 @@ const [activeSubTab, setActiveSubTab] = useState<'services' | 'materials'>('serv
                                                 return selectedOS.costCenter || 'Não definido';
                                             })()}
                                         </p>
+                                        {!selectedOS.projectId && isAdmin && isEditable(selectedOS) && (
+                                            <input
+                                                key={`cc-${selectedOS.id}`}
+                                                className="mt-2 w-full h-10 px-3 bg-white border border-slate-200 rounded-lg text-sm font-bold text-slate-800"
+                                                placeholder="Definir centro de custo (Enter para salvar)"
+                                                defaultValue={selectedOS.costCenter || ''}
+                                                onBlur={e => { const v = e.target.value.trim(); if (v !== (selectedOS.costCenter || '')) handleAdminFieldChange({ costCenter: (v || null) as any }, 'Centro de custo'); }}
+                                                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); (e.target as HTMLInputElement).blur(); } }}
+                                            />
+                                        )}
                                         {selectedOS.projectId && <p className="text-xs text-slate-500">Herdado do Projeto</p>}
                                     </div>
                                 </div>
@@ -1156,7 +1208,7 @@ const [activeSubTab, setActiveSubTab] = useState<'services' | 'materials'>('serv
                                         </span>
                                       )}
                                     </div>
-                                    <div><p className="text-xs font-bold text-slate-500 uppercase mb-1">Tipo</p><span className="font-bold text-slate-800">{selectedOS.type}</span></div>
+                                    <div><p className="text-xs font-bold text-slate-500 uppercase mb-1">Tipo</p>{isAdmin && isEditable(selectedOS) ? (<select className="w-full h-10 px-3 bg-white border border-slate-200 rounded-lg text-sm font-bold text-slate-800" value={selectedOS.type || ''} onChange={e => handleAdminFieldChange({ type: (e.target.value || null) as any }, 'Tipo')}><option value="">A definir</option>{Object.values(OSType).map(t => <option key={t} value={t}>{t}</option>)}</select>) : (<span className={`font-bold ${selectedOS.type ? 'text-slate-800' : 'text-amber-600'}`}>{selectedOS.type || 'A definir'}</span>)}</div>
                                 </div>
                                 <div>
                                     <p className="text-xs font-bold text-slate-500 uppercase mb-1">Executores {!canEditExecutors && <i className="fas fa-lock text-amber-600 ml-1" title="Você não tem permissão para alterar executores"></i>}</p>
@@ -1568,8 +1620,8 @@ Custo de Materiais e Serviços</label>
                                 <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
                                 <label className="text-xs font-bold text-slate-500 uppercase mb-3 block">Vínculo da OS (Centro de Custo)</label>
                                 <div className="flex gap-2 mb-4">
-                                    <button type="button" onClick={() => { setCreationContext('PROJECT'); setEquipmentCompanyFilter(''); }} className={`flex-1 py-2 rounded-lg text-sm font-bold transition-all ${creationContext === 'PROJECT' ? 'bg-blue-600 text-white shadow-md' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}><i className="fas fa-folder-tree mr-2"></i> Projeto</button>
-                                    <button type="button" onClick={() => { setCreationContext('BUILDING'); setEquipmentCompanyFilter(''); }} className={`flex-1 py-2 rounded-lg text-sm font-bold transition-all ${creationContext === 'BUILDING' ? 'bg-orange-600 text-white shadow-md' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}><i className="fas fa-building mr-2"></i> Edifício</button>
+                                    <button type="button" onClick={() => { setCreationContext('PROJECT'); setEquipmentCompanyFilter(''); setEquipmentSearch(''); }} className={`flex-1 py-2 rounded-lg text-sm font-bold transition-all ${creationContext === 'PROJECT' ? 'bg-blue-600 text-white shadow-md' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}><i className="fas fa-folder-tree mr-2"></i> Projeto</button>
+                                    <button type="button" onClick={() => { setCreationContext('BUILDING'); setEquipmentCompanyFilter(''); setEquipmentSearch(''); }} className={`flex-1 py-2 rounded-lg text-sm font-bold transition-all ${creationContext === 'BUILDING' ? 'bg-orange-600 text-white shadow-md' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}><i className="fas fa-building mr-2"></i> Edifício</button>
                                     <button type="button" onClick={() => setCreationContext('EQUIPMENT')} className={`flex-1 py-2 rounded-lg text-sm font-bold transition-all ${creationContext === 'EQUIPMENT' ? 'bg-purple-600 text-white shadow-md' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}><i className="fas fa-cogs mr-2"></i> Equip</button>
                                 </div>
                                 {creationContext === 'PROJECT' ? (
@@ -1591,20 +1643,31 @@ Custo de Materiais e Serviços</label>
                                           ))}
                                         </select>
                                       </div>
+                                      <div className="relative">
+                                        <i className="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-sm"></i>
+                                        <input
+                                          type="text"
+                                          className="w-full h-11 pl-9 pr-4 bg-white border border-slate-200 rounded-xl text-sm text-slate-700"
+                                          placeholder="Buscar equipamento por nome ou TAG..."
+                                          value={equipmentSearch}
+                                          onChange={e => setEquipmentSearch(e.target.value)}
+                                        />
+                                      </div>
+                                      {equipmentSearch && <p className="text-xs text-slate-500 ml-1">{filteredEquipments.length} equipamento(s) encontrado(s)</p>}
                                       <select required className="w-full h-12 px-4 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-800" value={formOS.equipmentId || ''} onChange={e => setFormOS({...formOS, equipmentId: e.target.value, projectId: undefined, buildingId: undefined})}><option value="">Selecione o Equipamento...</option>{filteredEquipments.map(e => <option key={e.id} value={e.id}>{e.name} - {e.code} ({e.location})</option>)}</select>
                                     </div>
                                 )}
-                                {creationContext !== 'PROJECT' && (
+                                {creationContext !== 'PROJECT' && isAdmin && (
                                     <div className="mt-3">
                                         <label className="text-xs font-bold text-slate-500 uppercase mb-2 block">Centro de Custo</label>
-                                        <input required className="w-full h-12 px-4 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-800" placeholder="Ex: CC-001, MANUT-2024" value={formOS.costCenter || ''} onChange={e => setFormOS({...formOS, costCenter: e.target.value})} />
+                                        <input className="w-full h-12 px-4 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-800" placeholder="Ex: CC-001, MANUT-2024" value={formOS.costCenter || ''} onChange={e => setFormOS({...formOS, costCenter: e.target.value})} />
                                         <p className="text-xs text-slate-500 mt-1.5 ml-1">Quando vinculado a Projeto, o centro de custo é herdado do Projeto.</p>
                                     </div>
                                 )}
                                 </div>
                                 <div><label className="text-xs font-bold text-slate-500 uppercase mb-2 block">Descrição</label><textarea required className="w-full p-4 bg-white border border-slate-200 rounded-xl text-sm font-medium h-24" value={formOS.description} onChange={e => setFormOS({...formOS, description: e.target.value})} /></div>
                                 <div className="grid grid-cols-2 gap-6">
-                                <div><label className="text-xs font-bold text-slate-500 uppercase mb-2 block">Tipo</label><select className="w-full h-12 px-4 bg-white border border-slate-200 rounded-xl text-sm font-bold" value={formOS.type} onChange={e => setFormOS({...formOS, type: e.target.value as any})}>{Object.values(OSType).map(t => <option key={t} value={t}>{t}</option>)}</select></div>
+                                {isAdmin ? (<div><label className="text-xs font-bold text-slate-500 uppercase mb-2 block">Tipo</label><select className="w-full h-12 px-4 bg-white border border-slate-200 rounded-xl text-sm font-bold" value={formOS.type} onChange={e => setFormOS({...formOS, type: e.target.value as any})}>{Object.values(OSType).map(t => <option key={t} value={t}>{t}</option>)}</select></div>) : (<div><label className="text-xs font-bold text-slate-500 uppercase mb-2 block">Tipo</label><div className="w-full h-12 px-4 flex items-center bg-slate-50 border border-dashed border-slate-200 rounded-xl text-xs text-slate-500">Definido pelo administrador</div></div>)}
                                 <div>
                                   <label className="text-xs font-bold text-slate-500 uppercase mb-2 block flex items-center gap-2">
                                     Prioridade
